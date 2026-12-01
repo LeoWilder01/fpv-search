@@ -82,6 +82,8 @@ python scripts/fetch_osm.py --name cambridge_center --lat 52.2050 --lon 0.1185 -
 
 Seeds 0–999 are for training, 1000–1049 are reserved for evaluation.
 
+Results so far, open problems and next steps: [PROGRESS.md](PROGRESS.md).
+
 ## Map data
 
 Maps are derived from OpenStreetMap, © OpenStreetMap contributors, available under the
