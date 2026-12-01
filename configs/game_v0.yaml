@@ -1,0 +1,27 @@
+# Game rules v0. All units: metres, seconds (simulated time).
+map: cambridge_center
+
+teams: {A: [A1, A2], B: [B1, B2]}
+
+speed: 5.0                 # m/s, constant cruise speed along feasible street paths
+tick: 1.0                  # s, simulation step (movement, vision, win check)
+decision_interval: 5.0     # s, agents choose an action every this many sim seconds
+timeout: 900.0             # s, episode ends in a draw after this
+
+vision_radius: 40.0        # m, props/drones visible within this range and with line of sight
+target_radius: 12.0        # m, "inside the target zone"
+
+message:
+  max_chars: 100           # longer messages are truncated (flagged in feedback)
+  cooldown: 15.0           # s, min sim time between two messages of the same agent
+  delivery: next_decision  # delivered to all four agents (incl. sender) at their next decision
+
+start_mode: random         # same | random   (overridden per episode)
+min_start_separation: 80.0 # m (euclidean) between drones in random mode
+min_target_distance: 150.0 # m (path) from any start to the target
+
+props:
+  n_props: 70
+  categories: [tree, statue, kiosk, phone_box, bench, car, fountain, bicycle]
+  colors: [red, yellow, blue, green, white, black]
+  street_offset: 0.0       # props sit on the street centre line (drones fly over streets)

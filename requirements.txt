@@ -1,0 +1,8 @@
+numpy>=2.0
+torch>=2.3
+PyYAML>=6.0
+networkx>=3.0
+shapely>=2.0
+osmnx>=2.0
+matplotlib>=3.8
+pytest>=8.0
