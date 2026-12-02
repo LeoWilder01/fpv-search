@@ -27,6 +27,10 @@ keeps flying to that goal; at its next decisions the move mask allows only "cont
   idle (goal reached / no route), new information since its last free decision (own first target sighting, a new
   TARGET report from either team, a new MEET / ME / CLAIM from its teammate), or commit_max seconds since it committed.
 Messages are still chosen at every decision. A forced "continue" has probability 1 (no gradient, no entropy).
+
+Private style (MAEnv(private=...)): "meet" (default, v1 behaviour) = an offset from a private meeting, masked until
+there is one. "key" = the position behind the team's shared key (game observation "team_key"; comm.py, "CIPHER"):
+always available, read by the teammate only. Actions, features and their sizes are the same in both modes.
 """
 from __future__ import annotations
 
@@ -46,8 +50,9 @@ __all__ = ["G", "N_MOVE", "N_MSG", "OBS_DIM", "STATE_DIM", "MAEnv", "MSG_ACTIONS
 
 
 class DroneFeatV1:
-    def __init__(self, agent, cmap, streets):
+    def __init__(self, agent, cmap, streets, private="meet"):
         self.agent, self.team = agent, agent[0]
+        self.private, self.key = private, None  # key: the team key, only kept (and used) with private="key"
         self.cmap, self.streets = cmap, streets
         self.x0, self.y0, self.x1, self.y1 = cmap.bounds
         self.mem = DroneMemory(agent, cmap)
@@ -85,6 +90,8 @@ class DroneFeatV1:
     def update(self, o):
         if self.label is None:
             self.label = target_label(o["target_description"])
+            if self.private == "key":
+                self.key = o["team_key"]
         self.mem.update(o)
         self.visited[self.cell(o["self_xy"])[::-1]] = 1.0
         tg = find_target(o)
@@ -100,7 +107,7 @@ class DroneFeatV1:
         for m in o["inbox"]:
             if m["sender"] == self.agent:
                 continue
-            p = decode(m["text"], m["sender"], self.mem, self.streets)
+            p = decode(m["text"], m["sender"], self.mem, self.streets, key=self.key, t=m["t"])
             self.decoded.append((m["t"], m["sender"], m["text"], p))
             if p is None:
                 continue
@@ -156,7 +163,7 @@ class DroneFeatV1:
 
     def texts(self):
         """Text for every message action that can be said now (None where it cannot)."""
-        return [encode(k, a, self.mem, self.streets, self.self_tgt, self.label) for k, a in MSG_ACTIONS]
+        return [encode(k, a, self.mem, self.streets, self.self_tgt, self.label, key=self.key) for k, a in MSG_ACTIONS]
 
     def move_free(self, o, commit_max):
         if commit_max is None or self.commit_t is None:
@@ -188,15 +195,17 @@ class DroneFeatV1:
 class MAEnv:
     """One game, four drones, self-play. Same interface as rl_env.MAEnv."""
 
-    def __init__(self, cfg, citymap, commit_max=None):
+    def __init__(self, cfg, citymap, commit_max=None, private="meet"):
+        assert private in ("meet", "key")
         self.cfg, self.map = cfg, citymap
         self.commit_max = commit_max
+        self.private = private
         self.game = Game(cfg, citymap)
         self.streets = StreetIndex(citymap)
 
     def reset(self, seed, start_mode="random"):
         self.obs = self.game.reset(seed, start_mode)
-        self.feat = {a: DroneFeatV1(a, self.map, self.streets) for a in AGENTS}
+        self.feat = {a: DroneFeatV1(a, self.map, self.streets, self.private) for a in AGENTS}
         for a in AGENTS:
             self.feat[a].update(self.obs[a])
         return self.observe()
@@ -238,7 +247,7 @@ class MAEnv:
         text = None
         if msg:
             k, a = MSG_ACTIONS[msg]
-            text = encode(k, a, f.mem, self.streets, f.self_tgt, f.label)
+            text = encode(k, a, f.mem, self.streets, f.self_tgt, f.label, key=f.key)
             if text is not None and k == "CLAIM":
                 f.claim["own"] = a
         return {"move": mv, "message": text}
@@ -256,4 +265,4 @@ def env_kwargs(ckpt) -> dict:
     if isinstance(ckpt, str):
         import torch
         ckpt = torch.load(ckpt, map_location="cpu")
-    return {"commit_max": ckpt.get("commit_max")}
+    return {"commit_max": ckpt.get("commit_max"), "private": ckpt.get("private", "meet")}

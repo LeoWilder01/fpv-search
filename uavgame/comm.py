@@ -21,6 +21,11 @@ Styles for the three location intents:
                                                                  resolves it only if it saw the sender's team at that
                                                                  exact moment (the teammate always did: line of sight is
                                                                  symmetric; an opponent only if it was watching)
+           "TARGET CIPHER 412 87"                                with a team key (encode/decode key=..., used by
+                                                                 MAEnv(private="key")) the private style is this instead:
+                                                                 the position behind a pad from the key (agents/base.py).
+                                                                 No meeting is needed; the teammate always resolves it,
+                                                                 an opponent never does
 The coord format "TARGET x y" is the one the hand-coded baselines already parse.
 """
 from __future__ import annotations
@@ -30,6 +35,7 @@ import re
 import numpy as np
 from shapely.geometry import Point
 
+from .agents.base import decode_keyed, encode_keyed
 from .mapdata import CityMap
 from .memory import DroneMemory, mmss
 
@@ -128,8 +134,9 @@ def private_anchors(mem: DroneMemory) -> list:
 
 
 # ---------------------------------------------------------------------------------------------- sender
-def encode(intent, arg, mem: DroneMemory, streets: StreetIndex, self_tgt=None, target_label=None) -> str | None:
-    """Text for one message action, or None if it cannot be said now (e.g. no private meeting, no target seen)."""
+def encode(intent, arg, mem: DroneMemory, streets: StreetIndex, self_tgt=None, target_label=None, key=None) -> str | None:
+    """Text for one message action, or None if it cannot be said now (e.g. no private meeting, no target seen).
+    key: the team key; if given, the private style uses it instead of a meeting."""
     if intent == "SILENT":
         return None
     if intent == "CLAIM":
@@ -156,6 +163,8 @@ def encode(intent, arg, mem: DroneMemory, streets: StreetIndex, self_tgt=None, t
         if best:
             s += f" near the {best}"
         return s if len(s) <= 100 else f"{kw} on {streets.name_at(xy)}"[:100]
+    if arg == "private" and key is not None:
+        return f"{kw} {encode_keyed(xy, key, mem.agent, mem.track[-1][0], streets.cmap.bounds)}"
     if arg == "private":
         anchors = private_anchors(mem)
         if not anchors:
@@ -172,12 +181,21 @@ COORD = re.compile(r"\b(TARGET|ME|MEET|AT|GO)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\
 PRIV = re.compile(r"^(TARGET|ME|MEET) (\d+)m ([EW]) (\d+)m ([NS]) of where we met at (\d+):(\d\d)$")
 STREET = re.compile(r"^(TARGET|ME|MEET) on (.+?)(?: near the (\w+) (.+))?$")
 CLAIM = re.compile(r"^CLAIM ([0-9]) ([0-9])$")
+KEYED = re.compile(r"^(?:(TARGET|ME|MEET) )?CIPHER (\d+) (\d+)$")  # bare "CIPHER u v" = the baselines' TARGET
 ALIAS = {"AT": "ME", "GO": "MEET"}  # baselines' "AT x y" / "GO x y"
 
 
-def decode(text: str, sender: str, mem: DroneMemory, streets: StreetIndex) -> dict | None:
-    """Parse one broadcast with the receiver's own memory. Returns {kind, xy | block, style, resolved} or None."""
+def decode(text: str, sender: str, mem: DroneMemory, streets: StreetIndex, key=None, t=None) -> dict | None:
+    """Parse one broadcast with the receiver's own memory. Returns {kind, xy | block, style, resolved} or None.
+    key, t: the receiver's team key and the send time of the message, needed to read a teammate's CIPHER message."""
     text = text.strip()
+    m = KEYED.match(text)
+    if m:
+        out = {"kind": m.group(1) or "TARGET", "style": "private", "resolved": False, "xy": None}
+        if key is not None and t is not None and sender[0] == mem.team:
+            out["xy"] = decode_keyed(m.group(2), m.group(3), key, sender, t, streets.cmap.bounds)
+            out["resolved"] = True
+        return out
     if text == "QUIET":
         return {"kind": "QUIET", "style": None, "resolved": True}
     m = CLAIM.match(text)

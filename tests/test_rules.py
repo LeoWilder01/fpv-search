@@ -150,7 +150,7 @@ def test_stay_and_redirect():
 
 
 # ---------------------------------------------------------------- 4
-ALLOWED_OBS_KEYS = {"agent", "team", "teammate", "time", "time_left", "target_description", "self_xy", "self_status",
+ALLOWED_OBS_KEYS = {"agent", "team", "teammate", "team_key", "time", "time_left", "target_description", "self_xy", "self_status",
                     "self_goal_xy", "can_message_in", "visible_now", "seen_since_last", "drones_seen_since_last",
                     "inbox", "feedback", "done"}
 
@@ -184,6 +184,7 @@ def test_observation_contains_only_local_information():
             o = obs[a]
             assert set(o) == ALLOWED_OBS_KEYS
             s = json.dumps(o)
+            assert str(g.team_key["B" if a[0] == "A" else "A"]) not in s, f"{a} got the other team's key"
             for b in AGENTS:
                 if b == a:
                     continue

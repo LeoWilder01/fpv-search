@@ -179,5 +179,6 @@ def load_actor(ckpt_path, obs_dim, n_move, n_msg):
     actor = make_actor(ck.get("heads", "flat"), obs_dim, n_move, n_msg, rnn=ck.get("rnn", "none") == "gru",
                        aux=ck.get("aux", False))
     actor.load_state_dict(ck["actor"])
-    actor.env_kw = {"commit_max": ck.get("commit_max")}  # MAEnv options the checkpoint was trained with (v3)
+    # MAEnv options the checkpoint was trained with (v3: commit_max, v5: private)
+    actor.env_kw = {"commit_max": ck.get("commit_max"), "private": ck.get("private", "meet")}
     return actor

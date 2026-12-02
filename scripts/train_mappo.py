@@ -17,6 +17,9 @@ v4 options (v1 env only):
   --base_frac / --base_opps  share of games vs a rule baseline (uniform over --base_opps); learner drones only
   --finish_lambda            after a win the losers keep playing; see rollout()
   --eval_opps                in-training evaluation opponents (default solo split)
+v5 option (v1 env only):
+  --private key              the private message style uses the team's shared key instead of a private meeting
+                             (uavgame/rl_env_v1.py); always available, read by the teammate only. Stored in checkpoints.
   python scripts/train_mappo.py --out runs/mappo_v0 --updates 200
 """
 import numpy as np  # noqa: I001  (numpy before torch: torch would load the system libstdc++ first)
@@ -72,6 +75,7 @@ ap.add_argument("--base_frac", type=float, default=0.0, help="v4b: share of game
 ap.add_argument("--base_opps", nargs="+", default=["solo", "split"], help="v4b: baselines drawn uniformly")
 ap.add_argument("--finish_lambda", type=float, default=None, help="v4f: losers keep playing; finish bonus scale")
 ap.add_argument("--eval_opps", nargs="+", default=["solo", "split"], help="in-training evaluation opponents")
+ap.add_argument("--private", default="meet", choices=["meet", "key"], help="v5: what the private message style is built on")
 ap.add_argument("--env", default="v0", choices=["v0", "v1"],
                 help="v0: TARGET-only channel (uavgame/rl_env.py); v1: structured channel (uavgame/rl_env_v1.py)")
 args = ap.parse_args()
@@ -89,8 +93,9 @@ if args.msg_ent is None:
 assert args.env == "v1" or (args.cov_reward == 0 and args.msg_cost == 0 and args.aux_coef == 0), "v2 options need --env v1"
 assert args.env == "v1" or (args.commit_max is None and args.pool_frac == 0), "v3 options need --env v1"
 assert args.env == "v1" or (args.base_frac == 0 and args.finish_lambda is None), "v4 options need --env v1"
+assert args.env == "v1" or args.private == "meet", "v5 options need --env v1"
 assert args.base_frac + args.pool_frac <= 1
-ENV_KW = {"commit_max": args.commit_max} if args.env == "v1" else {}
+ENV_KW = {"commit_max": args.commit_max, "private": args.private} if args.env == "v1" else {}
 torch.set_num_threads(args.threads)
 os.makedirs(args.out, exist_ok=True)
 
@@ -443,6 +448,7 @@ start = 1
 last = os.path.join(args.out, "ckpt_last.pt")
 if os.path.exists(last):  # resume after preemption / node end
     ck = torch.load(last)
+    assert ck.get("private", "meet") == args.private, "this run directory was trained with another --private mode"
     actor.load_state_dict(ck["actor"]); critic.load_state_dict(ck["critic"]); opt.load_state_dict(ck["opt"])  # noqa: E702
     start = ck["update"] + 1
     rng = np.random.default_rng([args.seed, start])
@@ -513,12 +519,12 @@ for u in range(start, args.updates + 1):
                     "base_draw": base_res["draw"],
                     "move_free_frac": float(np.mean([b[1].sum() > 1 for b in batch]))})
     if u % 10 == 0:
-        torch.save({"heads": args.heads, "rnn": args.rnn, "aux": args.aux_coef > 0, "commit_max": args.commit_max, "actor": actor.state_dict(), "critic": critic.state_dict(), "opt": opt.state_dict(), "update": u},
+        torch.save({"heads": args.heads, "rnn": args.rnn, "aux": args.aux_coef > 0, "commit_max": args.commit_max, "private": args.private, "actor": actor.state_dict(), "critic": critic.state_dict(), "opt": opt.state_dict(), "update": u},
                    os.path.join(args.out, "ckpt_last.pt"))
     if u % args.eval_every == 0 or u == args.updates:
         for opp in args.eval_opps:
             row[f"vs_{opp}"] = evaluate(opp, args.eval_seeds)
-        torch.save({"heads": args.heads, "rnn": args.rnn, "aux": args.aux_coef > 0, "commit_max": args.commit_max, "actor": actor.state_dict(), "critic": critic.state_dict(), "opt": opt.state_dict()},
+        torch.save({"heads": args.heads, "rnn": args.rnn, "aux": args.aux_coef > 0, "commit_max": args.commit_max, "private": args.private, "actor": actor.state_dict(), "critic": critic.state_dict(), "opt": opt.state_dict()},
                    os.path.join(args.out, f"ckpt_{u:04d}.pt"))
     log.write(json.dumps(row) + "\n")
     log.flush()

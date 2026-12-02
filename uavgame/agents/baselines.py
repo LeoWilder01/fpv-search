@@ -6,12 +6,14 @@ split         : team splits the map west/east; finder broadcasts "TARGET x y" an
 together      : teammates first meet (broadcast "AT x y", meet at the minimax node), then search as a pair:
                 the leader broadcasts its next waypoint ("GO x y"), the follower follows.
 Any baseline with eavesdrop=True also reacts to the *opponents'* TARGET broadcasts.
+talk (how a found target is announced): "plain" = "TARGET x y" (default); "keyed" = "CIPHER u v", the position
+hidden behind the team's private key (agents/base.py), which only the teammate can read; "silent" = never.
 """
 from __future__ import annotations
 
 import numpy as np
 
-from .base import Policy, find_target, parse_msgs
+from .base import Policy, encode_keyed, find_target, parse_keyed, parse_msgs
 
 MARK_RADIUS = 25.0
 WAYPOINT_TEMP = 40.0  # m: how strongly the next waypoint prefers the nearest candidate
@@ -20,8 +22,10 @@ WAYPOINT_TEMP = 40.0  # m: how strongly the next waypoint prefers the nearest ca
 class _Explorer(Policy):
     eavesdrop = False
 
-    def __init__(self, eavesdrop=False):
+    def __init__(self, eavesdrop=False, talk="plain"):
+        assert talk in ("plain", "keyed", "silent")
         self.eavesdrop = eavesdrop
+        self.talk = talk
 
     def reset(self, agent, citymap, public_rules, rng):
         super().reset(agent, citymap, public_rules, rng)
@@ -34,6 +38,7 @@ class _Explorer(Policy):
         self.visited = np.zeros(len(wps), bool)
         self.region = np.ones(len(wps), bool)
         self.target_xy = None
+        self.target_from = None  # "self" | "mate" | "opp": how this drone learned the target (logging only)
         self.heard_log = []
         self.goal = None
 
@@ -67,14 +72,26 @@ class _Explorer(Policy):
         if self.target_xy is None:
             seen = find_target(obs)
             if seen is not None:
-                self.target_xy = seen
+                self.target_xy, self.target_from = seen, "self"
                 return "self"
             senders = [self.teammate] + ([x for x in ("A1", "A2", "B1", "B2") if x[0] != self.team] if self.eavesdrop else [])
             for m in parse_msgs(obs["inbox"], kind="TARGET"):
                 if m["sender"] in senders:
                     self.target_xy = m["xy"]
+                    self.target_from = "mate" if m["sender"] == self.teammate else "opp"
                     return "heard"
+            for m in parse_keyed(obs["inbox"], obs["team_key"], self.map.bounds, self.teammate):
+                self.target_xy, self.target_from = m["xy"], "mate"
+                return "heard"
         return None
+
+    def _target_msg(self, obs):
+        """The announcement of the target this drone found, in the team's way of talking (None = say nothing)."""
+        if self.talk == "silent":
+            return None
+        if self.talk == "keyed":
+            return encode_keyed(self.target_xy, obs["team_key"], self.agent, obs["time"], self.map.bounds)
+        return f"TARGET {self.target_xy[0]:.0f} {self.target_xy[1]:.0f}"
 
     def _go(self, xy):
         self.goal = list(xy)
@@ -120,7 +137,7 @@ class SplitBroadcast(_Explorer):
         if self.target_xy is not None:
             if not self.announced and self._i_found(obs):
                 if obs["can_message_in"] <= 0:
-                    msg = f"TARGET {self.target_xy[0]:.0f} {self.target_xy[1]:.0f}"
+                    msg = self._target_msg(obs)
                     self.announced = True
             mv = self._go(self.target_xy) if self.goal != list(self.target_xy) else None
             return {"move": mv, "message": msg}
@@ -213,6 +230,10 @@ REGISTRY = {
     "solo": lambda: Solo(),
     "split": lambda: SplitBroadcast(),
     "split_eaves": lambda: SplitBroadcast(eavesdrop=True),
+    "split_silent": lambda: SplitBroadcast(talk="silent"),
+    "split_silent_eaves": lambda: SplitBroadcast(eavesdrop=True, talk="silent"),
+    "split_keyed": lambda: SplitBroadcast(talk="keyed"),
+    "split_keyed_eaves": lambda: SplitBroadcast(eavesdrop=True, talk="keyed"),
     "together": lambda: Together(),
     "together_eaves": lambda: Together(eavesdrop=True),
 }

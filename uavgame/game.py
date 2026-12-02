@@ -12,6 +12,8 @@ Rules implemented here:
     messages, and feedback about its own actions. Never other drones' positions (unless seen),
     never their memories, never the target location.
   * Text messages are public broadcasts, received by all four drones, limited in length and frequency.
+  * Each team gets a private random number at the start ("team_key" in the observation): the same for both
+    teammates, unknown to the other team. Nothing in the engine uses it; agents may use it to encode messages.
 """
 from __future__ import annotations
 
@@ -94,6 +96,8 @@ class Game:
         else:
             self._load_scenario(scenario)
         self.target_description = f"a {self.target.label()}"
+        # own generators, so props and starts of a seed are the same as without the key
+        self.team_key = {k: int(np.random.default_rng([seed, 7919, i]).integers(1 << 62)) for i, k in enumerate(TEAMS)}
         self.team_status = {k: {"first_seen": {}} for k in TEAMS}
         self._record_tick()
         return {a: self._observe(a) for a in AGENTS}
@@ -333,6 +337,7 @@ class Game:
             "agent": a,
             "team": team_of(a),
             "teammate": teammate_of(a),
+            "team_key": self.team_key[team_of(a)],
             "time": self.t,
             "time_left": round(self.cfg["timeout"] - self.t, 2),
             "target_description": self.target_description,
