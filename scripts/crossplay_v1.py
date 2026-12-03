@@ -49,8 +49,12 @@ args = ap.parse_args()
 cfg = load_config(os.path.join(ROOT, "configs/game_v0.yaml"))
 
 
+def run_name(path):
+    return os.path.basename(os.path.dirname(os.path.abspath(path)))
+
+
 def group(path):
-    return re.sub(r"_s\d+$", "", os.path.basename(os.path.dirname(os.path.abspath(path))))
+    return re.sub(r"_s\d+$", "", run_name(path))
 
 
 def job(spec):
@@ -119,9 +123,10 @@ if __name__ == "__main__":
     print(f"{len(specs)} jobs x {2 * args.seeds} games", flush=True)
     with Pool(args.procs) as pool:
         out = pool.map(job, specs, chunksize=1)
-    agg = collections.defaultdict(list)
+    agg, by_run = collections.defaultdict(list), collections.defaultdict(list)
     for ca, cb, cond, rows in out:
         agg[(group(ca), group(cb), cond)] += rows
+        by_run[(run_name(ca), run_name(cb), cond)] += rows
     summary = []
     print(f"{'a':10s} {'b':10s} {'cond':7s} {'n':>5s} {'a win':>6s} {'95% int.':>10s} {'loss':>5s} {'draw':>5s} | "
           f"{'a used opp':>10s} {'b used opp':>10s} | {'a knew via opp':>14s} {'b knew via opp':>14s} | TARGET style a (c/s/p)   b (c/s/p)")
@@ -144,5 +149,15 @@ if __name__ == "__main__":
         print(f"{ga:10s} {gb:10s} {cond:7s} {n:5d} {row['win']:6.2f} {lo:5.2f}-{hi:4.2f} {row['loss']:5.2f} {row['draw']:5.2f} | "
               f"{row['a_used_opp']:10.2f} {row['b_used_opp']:10.2f} | {row['a_via_opp']:14.2f} {row['b_via_opp']:14.2f} | "
               f"{'/'.join(f'{v:.2f}' for v in st['a']):>22s}   {'/'.join(f'{v:.2f}' for v in st['b'])}")
+    runs = []
+    print("\nper pair of runs (the checkpoints of a run pooled):")
+    for (ra, rb, cond), rows in sorted(by_run.items()):
+        n = len(rows)
+        cnt = collections.Counter(r["res"] for r in rows)
+        runs.append({"a": ra, "b": rb, "cond": cond, "n": n, "win": cnt["win"] / n, "loss": cnt["loss"] / n, "draw": cnt["draw"] / n,
+                     "a_used_opp": float(np.mean([r["used_opp"]["a"] for r in rows])),
+                     "b_used_opp": float(np.mean([r["used_opp"]["b"] for r in rows]))})
+        print(f"{ra:12s} {rb:12s} {cond:7s} {n:5d}  a win {cnt['win'] / n:.2f}  loss {cnt['loss'] / n:.2f}  draw {cnt['draw'] / n:.2f}"
+              f" | a used opp {runs[-1]['a_used_opp']:.2f}  b used opp {runs[-1]['b_used_opp']:.2f}")
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
-    json.dump(summary, open(args.out, "w"), indent=1)
+    json.dump({"groups": summary, "runs": runs}, open(args.out, "w"), indent=1)
