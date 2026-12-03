@@ -9,7 +9,7 @@ Conditions (learned team vs a baseline team, greedy, held-out seeds 1000.., both
   deaf_mate     : learned drones never receive their teammate's messages (receiver side only; the sender is unchanged)
   deaf_opp      : learned drones never receive the opponents' messages
 
-In "normal" games we also run a shadow copy of each learned drone's features fed the inbox WITHOUT teammate messages
+Move commitment (v3+ checkpoints) is applied as in training. In "normal" games we also run a shadow copy of each learned drone's features fed the inbox WITHOUT teammate messages
 (and one without opponent messages) and count how often the greedy move would differ (counterfactual, same states).
 
   python scripts/comm_tests_v1.py --ckpts runs/mappo_v1_s0/ckpt_3000.pt --opponents solo split
@@ -32,7 +32,7 @@ from uavgame.agents.baselines import REGISTRY  # noqa: E402
 from uavgame.game import AGENTS, load_config  # noqa: E402
 from uavgame.mapdata import CityMap  # noqa: E402
 from uavgame.policy import load_actor  # noqa: E402
-from uavgame.rl_env_v1 import MOVE_MATE, MSG_ACTIONS, N_MOVE, N_MSG, OBS_DIM, MAEnv  # noqa: E402
+from uavgame.rl_env_v1 import MOVE_CONT, MOVE_MATE, MSG_ACTIONS, N_MOVE, N_MSG, OBS_DIM, MAEnv  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--ckpts", nargs="+", required=True)
@@ -54,7 +54,7 @@ def filt(o, keep):
 
 def greedy(actor, f, o_raw, env, h):
     obs_v = f.vec(o_raw, env.game.t / cfg["timeout"])
-    mm, sm = f.masks(o_raw)
+    mm, sm = f.masks(o_raw, env.commit_max)  # with the checkpoint's move commitment (v3+), as in training
     with torch.no_grad():
         (dm, ds), h = actor.step(torch.as_tensor(obs_v)[None], h, torch.as_tensor(mm)[None], torch.as_tensor(sm)[None])
     return int(dm.mode()), int(ds.mode()), mm, sm, h
@@ -80,14 +80,14 @@ def job(spec):
                     "deaf_opp": lambda a: (lambda m: m["sender"][0] == a[0])}.get(cond)
             from uavgame.rl_env_v1 import DroneFeatV1
             for a in mine:
-                env.feat[a] = DroneFeatV1(a, cmap, env.streets)
+                env.feat[a] = DroneFeatV1(a, cmap, env.streets, env.private[a[0]])
                 env.feat[a].update(filt(env.obs[a], keep(a)) if keep else env.obs[a])
             shadow = {}
             if cond == "normal":  # counterfactual copies: no teammate msgs / no opponent msgs
                 for a in mine:
                     for tag, kp in (("nomate", lambda m, a=a: not (m["sender"][0] == a[0] and m["sender"] != a)),
                                     ("noopp", lambda m, a=a: m["sender"][0] == a[0])):
-                        sf = DroneFeatV1(a, cmap, env.streets)
+                        sf = DroneFeatV1(a, cmap, env.streets, env.private[a[0]])
                         sf.update(filt(env.obs[a], kp))
                         shadow[(a, tag)] = [sf, kp, actor.init_hidden(1)]
             hid = {a: actor.init_hidden(1) for a in mine}
@@ -126,6 +126,8 @@ def job(spec):
                             smv, _, _, _, sh = greedy(actor, sf, o_raw, env, sh)
                             shadow[(a, tag)][2] = sh
                             S[f"cf_move_differs_{tag}"].append(smv != mv)
+                            if f.free_now and mv != MOVE_CONT:  # the real drone starts a commitment: so does its copy
+                                sf.event, sf.commit_t = False, t
                     ga[a] = env.to_game_action(a, mv, mg)
                 env.obs, rew, done, info = env.game.step(ga)
                 for a in AGENTS:

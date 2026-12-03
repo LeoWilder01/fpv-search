@@ -196,7 +196,10 @@ class MAEnv:
     """One game, four drones, self-play. Same interface as rl_env.MAEnv."""
 
     def __init__(self, cfg, citymap, commit_max=None, private="meet"):
-        assert private in ("meet", "key")
+        """private: "meet" | "key", or one per team ({"A": ..., "B": ...}) for games between differently trained teams."""
+        if isinstance(private, str):
+            private = {"A": private, "B": private}
+        assert set(private) == {"A", "B"} and all(v in ("meet", "key") for v in private.values())
         self.cfg, self.map = cfg, citymap
         self.commit_max = commit_max
         self.private = private
@@ -205,7 +208,7 @@ class MAEnv:
 
     def reset(self, seed, start_mode="random"):
         self.obs = self.game.reset(seed, start_mode)
-        self.feat = {a: DroneFeatV1(a, self.map, self.streets, self.private) for a in AGENTS}
+        self.feat = {a: DroneFeatV1(a, self.map, self.streets, self.private[a[0]]) for a in AGENTS}
         for a in AGENTS:
             self.feat[a].update(self.obs[a])
         return self.observe()

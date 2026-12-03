@@ -180,3 +180,18 @@ def test_env_key_mode_opponents_cannot_follow_a_private_target():
             if o[0] != told[0]:
                 assert ("TARGET" in env.feat[o].rep["opp"]) == opp_knows
                 assert masks[o][0][E.MOVE_OPP] == (opp_knows and env.feat[o].free_now)
+
+
+def test_env_teams_with_different_private_modes():
+    """Cross-play: team A uses the key, team B the meeting-based private style (scripts/crossplay_v1.py)."""
+    from uavgame import rl_env_v1 as E
+    from uavgame.comm import MSG_ACTIONS
+    env = E.MAEnv(CFG, MAP, private={"A": "key", "B": "meet"})
+    obs, masks = env.reset(2, "random")
+    assert env.feat["A1"].key is not None and env.feat["A2"].key == env.feat["A1"].key
+    assert env.feat["B1"].key is None and env.feat["B2"].key is None
+    i = MSG_ACTIONS.index(("ME", "private"))
+    assert masks["A1"][1][i] and not masks["B1"][1][i]  # B has had no private meeting yet
+    env.step({a: (E.MOVE_CONT if masks[a][0][E.MOVE_CONT] else int(np.flatnonzero(masks[a][0])[0]), i if a == "A1" else 0) for a in AGENTS})
+    got = {r: [p for t, snd, text, p in env.feat[r].decoded if snd == "A1"] for r in ("A2", "B1", "B2")}
+    assert got["A2"][0]["resolved"] and not got["B1"][0]["resolved"] and not got["B2"][0]["resolved"]
