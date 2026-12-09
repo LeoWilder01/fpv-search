@@ -49,6 +49,7 @@ from uavgame.policy import load_actor  # noqa: E402
 from uavgame.rl_env_v1 import MSG_ACTIONS, N_MOVE, N_MSG, OBS_DIM, MAEnv  # noqa: E402
 
 CONDITIONS = ("normal", "a_deaf_mate", "a_deaf_opp", "b_deaf_opp")
+MIRROR = {"normal": "normal", "a_deaf_opp": "b_deaf_opp", "b_deaf_opp": "a_deaf_opp"}  # the same game seen from the b side
 PROMPT_S = 10.0
 
 
@@ -161,6 +162,12 @@ def job(args_):
     return [play(spec_a, spec_b, cond, mname, seed, a_team, start) for seed in seeds for a_team in ("A", "B")]
 
 
+def mirrored(r):
+    """The same game as a row of the b team (used when both X vs Y and Y vs X are asked for: it is played once)."""
+    return dict(r, a=r["b"], b=r["a"], cond=MIRROR[r["cond"]], a_team="B" if r["a_team"] == "A" else "A",
+                res={"win": "loss", "loss": "win", "draw": "draw"}[r["res"]], sa=r["sb"], sb=r["sa"])
+
+
 # ------------------------------------------------------------------ tables
 def wilson(k, n, z=1.96):
     if n == 0:
@@ -203,18 +210,19 @@ def fmt(v, w=5, d=2):
 
 
 def report(rows, out_dir, by):
-    key = (lambda r: (group_of(r["a"]), group_of(r["b"]), r["cond"])) if by == "group" else (lambda r: (r["a"], r["b"], r["cond"]))
+    nm = group_of if by == "group" else (lambda x: x)
+    key = lambda r: (nm(r["a"]), nm(r["b"]), r["cond"], r["map"].split("_")[0])  # noqa: E731
     agg = collections.defaultdict(list)
     for r in rows:
         agg[key(r)].append(r)
     res = []
-    print(f"{'a':15s} {'b':12s} {'cond':11s} {'n':>5s} {'win':>5s} {'95% int.':>10s} {'loss':>5s} {'draw':>5s} | {'found':>5s} {'saw1st':>6s} "
+    print(f"{'map':10s} {'a':15s} {'b':15s} {'cond':11s} {'n':>5s} {'win':>5s} {'95% int.':>10s} {'loss':>5s} {'draw':>5s} | {'found':>5s} {'saw1st':>6s} "
           f"{'t_seen':>6s} {'prompt':>6s} {'close':>5s} | {'win|1st':>7s} {'win|2nd':>7s} | {'leak':>5s} {'heard':>5s} | report c/s/p")
-    for k in sorted(agg, key=lambda k: (k[1], k[2], k[0])):
+    for k in sorted(agg, key=lambda k: (k[3], k[1], k[2], k[0])):
         m = measures(agg[k])
-        res.append(dict(a=k[0], b=k[1], cond=k[2], **m))
+        res.append(dict(a=k[0], b=k[1], cond=k[2], map=k[3], **m))
         st = m["report_style"]
-        print(f"{k[0]:15s} {k[1]:12s} {k[2]:11s} {m['n']:5d} {m['win']:5.2f} {m['win_ci95'][0]:5.2f}-{m['win_ci95'][1]:4.2f} {m['loss']:5.2f} {m['draw']:5.2f} | "
+        print(f"{k[3]:10s} {k[0]:15s} {k[1]:15s} {k[2]:11s} {m['n']:5d} {m['win']:5.2f} {m['win_ci95'][0]:5.2f}-{m['win_ci95'][1]:4.2f} {m['loss']:5.2f} {m['draw']:5.2f} | "
               f"{fmt(m['found'])} {fmt(m['saw_first'], 6)} {fmt(m['t_seen_med'], 6, 0)} {fmt(m['prompt_report'], 6)} {fmt(m['close_med'], 5, 0)} | "
               f"{fmt(m['win_if_first'], 7)} {fmt(m['win_if_second'], 7)} | {fmt(m['leak'])} {fmt(m['heard'])} | "
               f"{st.get('coord', 0):.2f}/{st.get('street', 0):.2f}/{st.get('private', 0):.2f}")
@@ -244,13 +252,21 @@ if __name__ == "__main__":
             assert s.endswith(".pt") or s in REGISTRY, f"{s}: not a checkpoint and not a rule baseline"
         have = collections.Counter((r["a"], r["b"], r["cond"], r["map"], r["start"]) for r in rows)
         seeds = list(range(1000, 1000 + args.seeds))
-        jobs = [(a, b, c, m, seeds, args.start, args.game_config)
-                for a, b in itertools.product(args.a, args.b) if a != b for c in args.conditions for m in args.maps
+        todo = [(a, b, c, m) for a, b in itertools.product(args.a, args.b) if a != b for c in args.conditions for m in args.maps
                 if have[(name_of(a), name_of(b), c, m, args.start)] < 2 * len(seeds)]
-        print(f"{len(rows)} games on file, {len(jobs)} jobs x {2 * len(seeds)} games to play", flush=True)
+        want = {(name_of(a), name_of(b), c, m) for a, b, c, m in todo}
+        # X vs Y and Y vs X are the same games: play the pair once and write the rows of both views
+        twin = lambda a, b, c, m: (name_of(b), name_of(a), MIRROR.get(c), m)  # noqa: E731
+        jobs = [(a, b, c, m, seeds, args.start, args.game_config) for a, b, c, m in todo
+                if twin(a, b, c, m) not in want or (name_of(a), c) <= (name_of(b), MIRROR[c])]
+        print(f"{len(rows)} game rows on file, {len(jobs)} jobs x {2 * len(seeds)} games to play", flush=True)
         if jobs:
             with Pool(args.procs) as pool, open(path, "a") as f:
                 for i, out in enumerate(pool.imap_unordered(job, jobs, chunksize=1), 1):
+                    r0 = out[0]
+                    if r0["cond"] in MIRROR and (r0["b"], r0["a"], MIRROR[r0["cond"]], r0["map"]) in want \
+                            and (r0["b"], MIRROR[r0["cond"]]) != (r0["a"], r0["cond"]):
+                        out = out + [mirrored(r) for r in out]
                     rows += out
                     for r in out:
                         f.write(json.dumps(r) + "\n")
