@@ -1,0 +1,107 @@
+"""Second-level tables from the games written by scorecard_v1.py.
+
+  python scripts/scorecard_summary_v1.py --out runs/scorecard_v1
+
+1. private advantage: what a team gains from hearing its own mate minus what it loses because the opponent hears it,
+       (win_normal - win_a_deaf_mate) - (loss_normal - loss_b_deaf_opp)
+   The three conditions use the same seeds and sides, so the interval comes from the per-game differences.
+2. results against the reference learned opponents (normal games).
+3. training map against the held-out map, same rule opponents.
+Writes scorecard_summary.json and prints the tables; plays no games.
+"""
+import argparse
+import collections
+import json
+import math
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from scorecard_v1 import group_of, measures  # noqa: E402
+
+RULES = ["solo", "split", "together", "split_eaves"]
+
+
+def paired(rows_n, rows_dm, rows_bo):
+    """per-game private advantage, matched on (a, seed, side)"""
+    k = lambda r: (r["a"], r["seed"], r["a_team"])  # noqa: E731
+    dm = {k(r): r for r in rows_dm}
+    bo = {k(r): r for r in rows_bo}
+    gain, leak = [], []
+    for r in rows_n:
+        if k(r) in dm and k(r) in bo:
+            gain.append((r["res"] == "win") - (dm[k(r)]["res"] == "win"))
+            leak.append((r["res"] == "loss") - (bo[k(r)]["res"] == "loss"))
+    n = len(gain)
+    if n < 2:
+        return None
+    d = [g - x for g, x in zip(gain, leak)]
+    mean = lambda v: sum(v) / n  # noqa: E731
+    half = lambda v: 1.96 * math.sqrt(sum((x - mean(v)) ** 2 for x in v) / (n - 1) / n)  # noqa: E731
+    return {"n": n, "gain": mean(gain), "gain_pm": half(gain), "leak": mean(leak), "leak_pm": half(leak), "private_adv": mean(d), "pm": half(d)}
+
+
+def diff_pm(p1, n1, p2, n2):
+    return 1.96 * math.sqrt(p1 * (1 - p1) / n1 + p2 * (1 - p2) / n2)
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", default="runs/scorecard_v1")
+    ap.add_argument("--train-map", default="cambridge_center")
+    ap.add_argument("--test-map", default="birmingham_center")
+    args = ap.parse_args()
+    uniq = {}
+    for line in open(os.path.join(args.out, "games.jsonl")):
+        r = json.loads(line)
+        uniq[(r["a"], r["b"], r["cond"], r["map"], r["start"], r["seed"], r["a_team"])] = r
+    rows = list(uniq.values())
+    learned = sorted({r["a"] for r in rows})
+    sel = lambda **kw: [r for r in rows if all(r[k] == v for k, v in kw.items())]  # noqa: E731
+    res = {"private_advantage": [], "reference_opponents": [], "maps": []}
+
+    print("1. private advantage (training map)")
+    print(f"{'opponent':13s} {'a':16s} {'n':>4s} {'gain':>12s} {'leak':>12s} {'private adv.':>14s}")
+    opps = sorted({r["b"] for r in rows if r["cond"] == "a_deaf_mate"})
+    for opp in opps:
+        base = dict(b=opp, map=args.train_map)
+        names = [a for a in learned if a != opp]
+        for label, members in [(a, [a]) for a in names] + [(g, [a for a in names if group_of(a) == g]) for g in sorted({group_of(a) for a in names})] + [("all", names)]:
+            pick = lambda c: [r for r in sel(cond=c, **base) if r["a"] in members]  # noqa: E731
+            p = paired(pick("normal"), pick("a_deaf_mate"), pick("b_deaf_opp"))
+            if p:
+                res["private_advantage"].append(dict(a=label, b=opp, **p))
+                print(f"{opp:13s} {label:16s} {p['n']:4d} {p['gain']:+6.2f}±{p['gain_pm']:.2f} {p['leak']:+6.2f}±{p['leak_pm']:.2f} {p['private_adv']:+8.2f}±{p['pm']:.2f}")
+
+    print("\n2. against the reference learned opponents (normal games, training map)")
+    refs = sorted({r["b"] for r in rows if r["b"] not in RULES and r["cond"] == "normal"} & {r["a"] for r in rows})
+    refs = [b for b in refs if all(sel(a=a, b=b, cond="normal", map=args.train_map) for a in learned if a != b)]
+    print(f"{'a':16s} " + " ".join(f"{b:>16s}" for b in refs) + f" {'n':>5s} {'win':>5s} {'loss':>5s} {'net':>11s}")
+    for a in learned:
+        cells, pool = [], []
+        for b in refs:
+            g = [] if a == b else sel(a=a, b=b, cond="normal", map=args.train_map)
+            pool += g
+            cells.append(f"{'-':>16s}" if not g else f"{sum(r['res'] == 'win' for r in g) / len(g):8.2f}/{sum(r['res'] == 'loss' for r in g) / len(g):.2f}   ")
+        n = len(pool)
+        w, l = sum(r["res"] == "win" for r in pool) / n, sum(r["res"] == "loss" for r in pool) / n
+        pm = 1.96 * math.sqrt((w + l - (w - l) ** 2) / n)
+        res["reference_opponents"].append(dict(a=a, n=n, win=w, loss=l, net=w - l, net_pm=pm))
+        print(f"{a:16s} " + " ".join(cells) + f" {n:5d} {w:5.2f} {l:5.2f} {w - l:+6.2f}±{pm:.2f}")
+
+    print(f"\n3. {args.train_map} -> {args.test_map} (normal games, the four rule opponents pooled)")
+    print(f"{'a':16s} {'n':>4s} | {'win':>11s} {'saw1st':>11s} {'win|1st':>11s} {'win|2nd':>11s} {'prompt':>11s} | {'win change':>11s}")
+    for label, members in [(a, [a]) for a in learned] + [(g, [a for a in learned if group_of(a) == g]) for g in sorted({group_of(a) for a in learned})] + [("all", learned)]:
+        m = {}
+        for mp in (args.train_map, args.test_map):
+            g = [r for r in sel(cond="normal", map=mp) if r["a"] in members and r["b"] in RULES]
+            m[mp] = measures(g) if g else None
+        tr, te = m[args.train_map], m[args.test_map]
+        if not (tr and te):
+            continue
+        pm = diff_pm(tr["win"], tr["n"], te["win"], te["n"])
+        res["maps"].append(dict(a=label, train={k: tr[k] for k in ("n", "win", "saw_first", "win_if_first", "win_if_second", "prompt_report", "leak")},
+                                test={k: te[k] for k in ("n", "win", "saw_first", "win_if_first", "win_if_second", "prompt_report", "leak")}, win_change=te["win"] - tr["win"], pm=pm))
+        pair = lambda k: f"{tr[k]:5.2f}>{te[k]:4.2f} "  # noqa: E731
+        print(f"{label:16s} {te['n']:4d} | {pair('win')} {pair('saw_first')} {pair('win_if_first')} {pair('win_if_second')} {pair('prompt_report')} | {te['win'] - tr['win']:+6.2f}±{pm:.2f}")
+    json.dump(res, open(os.path.join(args.out, "scorecard_summary.json"), "w"), indent=1)
