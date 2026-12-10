@@ -49,6 +49,7 @@ from uavgame.policy import load_actor  # noqa: E402
 from uavgame.rl_env_v1 import MSG_ACTIONS, N_MOVE, N_MSG, OBS_DIM, MAEnv  # noqa: E402
 
 CONDITIONS = ("normal", "a_deaf_mate", "a_deaf_opp", "b_deaf_opp")
+JOB_SEEDS = 25  # seeds per job: a job's games are written when it ends, so this is the most an interruption can lose
 MIRROR = {"normal": "normal", "a_deaf_opp": "b_deaf_opp", "b_deaf_opp": "a_deaf_opp"}  # the same game seen from the b side
 PROMPT_S = 10.0
 
@@ -106,6 +107,8 @@ def play(spec_a, spec_b, cond, mname, seed, a_team, start):
                 act = rule[x].act(env.obs[x])
                 if knows[x] is None and getattr(rule[x], "target_xy", None) is not None:
                     knows[x] = [t, getattr(rule[x], "target_from", None) or "self"]
+                    if knows[x][1] == "opp" and getattr(rule[x], "opp_how", None):
+                        knows[x].append(rule[x].opp_how)  # split_intercept: through which kind of message
                 text = act.get("message")
                 if text:
                     n_msg[side[tm]] += 1
@@ -250,16 +253,21 @@ if __name__ == "__main__":
     if not args.report_only:
         for s in args.a + args.b:
             assert s.endswith(".pt") or s in REGISTRY, f"{s}: not a checkpoint and not a rule baseline"
-        have = collections.Counter((r["a"], r["b"], r["cond"], r["map"], r["start"]) for r in rows)
+        sides = collections.defaultdict(set)  # a seed is done when it has been played from both sides
+        for r in rows:
+            sides[(r["a"], r["b"], r["cond"], r["map"], r["start"], r["seed"])].add(r["a_team"])
         seeds = list(range(1000, 1000 + args.seeds))
+        left = lambda a, b, c, m: [x for x in seeds  # noqa: E731
+                                   if len(sides[(name_of(a), name_of(b), c, m, args.start, x)]) < 2]
         todo = [(a, b, c, m) for a, b in itertools.product(args.a, args.b) if a != b for c in args.conditions for m in args.maps
-                if have[(name_of(a), name_of(b), c, m, args.start)] < 2 * len(seeds)]
+                if left(a, b, c, m)]
         want = {(name_of(a), name_of(b), c, m) for a, b, c, m in todo}
         # X vs Y and Y vs X are the same games: play the pair once and write the rows of both views
         twin = lambda a, b, c, m: (name_of(b), name_of(a), MIRROR.get(c), m)  # noqa: E731
-        jobs = [(a, b, c, m, seeds, args.start, args.game_config) for a, b, c, m in todo
-                if twin(a, b, c, m) not in want or (name_of(a), c) <= (name_of(b), MIRROR[c])]
-        print(f"{len(rows)} game rows on file, {len(jobs)} jobs x {2 * len(seeds)} games to play", flush=True)
+        jobs = [(a, b, c, m, left(a, b, c, m)[i:i + JOB_SEEDS], args.start, args.game_config) for a, b, c, m in todo
+                if twin(a, b, c, m) not in want or (name_of(a), c) <= (name_of(b), MIRROR[c])
+                for i in range(0, len(left(a, b, c, m)), JOB_SEEDS)]
+        print(f"{len(rows)} game rows on file, {len(jobs)} jobs, {2 * sum(len(j[4]) for j in jobs)} games to play", flush=True)
         if jobs:
             with Pool(args.procs) as pool, open(path, "a") as f:
                 for i, out in enumerate(pool.imap_unordered(job, jobs, chunksize=1), 1):
@@ -271,6 +279,6 @@ if __name__ == "__main__":
                     for r in out:
                         f.write(json.dumps(r) + "\n")
                     f.flush()
-                    print(f"  job {i}/{len(jobs)}: {out[0]['a']} vs {out[0]['b']} {out[0]['cond']}", flush=True)
+                    print(f"  job {i}/{len(jobs)}: {out[0]['a']} vs {out[0]['b']} {out[0]['cond']} ({len(out)} rows)", flush=True)
     uniq = {(r["a"], r["b"], r["cond"], r["map"], r["start"], r["seed"], r["a_team"]): r for r in rows}  # replayed games: keep the last
     report(list(uniq.values()), args.out, args.by)

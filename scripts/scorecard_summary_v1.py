@@ -19,7 +19,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from scorecard_v1 import group_of, measures  # noqa: E402
 
-RULES = ["solo", "split", "together", "split_eaves"]
+RULES = ["solo", "split", "together", "split_eaves"]  # the opponents of the map comparison
+RULES_LISTEN = ["split_eaves", "split_intercept_read", "split_intercept"]
 
 
 def paired(rows_n, rows_dm, rows_bo):
@@ -74,7 +75,7 @@ if __name__ == "__main__":
                 print(f"{opp:13s} {label:16s} {p['n']:4d} {p['gain']:+6.2f}±{p['gain_pm']:.2f} {p['leak']:+6.2f}±{p['leak_pm']:.2f} {p['private_adv']:+8.2f}±{p['pm']:.2f}")
 
     print("\n2. against the reference learned opponents (normal games, training map)")
-    refs = sorted({r["b"] for r in rows if r["b"] not in RULES and r["cond"] == "normal"} & {r["a"] for r in rows})
+    refs = sorted({r["b"] for r in rows if r["cond"] == "normal"} & {r["a"] for r in rows})
     refs = [b for b in refs if all(sel(a=a, b=b, cond="normal", map=args.train_map) for a in learned if a != b)]
     print(f"{'a':16s} " + " ".join(f"{b:>16s}" for b in refs) + f" {'n':>5s} {'win':>5s} {'loss':>5s} {'net':>11s}")
     for a in learned:
@@ -89,12 +90,14 @@ if __name__ == "__main__":
         res["reference_opponents"].append(dict(a=a, n=n, win=w, loss=l, net=w - l, net_pm=pm))
         print(f"{a:16s} " + " ".join(cells) + f" {n:5d} {w:5.2f} {l:5.2f} {w - l:+6.2f}±{pm:.2f}")
 
-    print(f"\n3. {args.train_map} -> {args.test_map} (normal games, the four rule opponents pooled)")
+    on = lambda mp: {(r["a"], r["b"], r["seed"]) for r in sel(cond="normal", map=mp) if r["b"] in RULES}  # noqa: E731
+    both = on(args.train_map) & on(args.test_map)  # the same pairs and seeds on the two maps
+    print(f"\n3. {args.train_map} -> {args.test_map} (normal games, rule opponents pooled, pairs and seeds played on both maps)")
     print(f"{'a':16s} {'n':>4s} | {'win':>11s} {'saw1st':>11s} {'win|1st':>11s} {'win|2nd':>11s} {'prompt':>11s} | {'win change':>11s}")
     for label, members in [(a, [a]) for a in learned] + [(g, [a for a in learned if group_of(a) == g]) for g in sorted({group_of(a) for a in learned})] + [("all", learned)]:
         m = {}
         for mp in (args.train_map, args.test_map):
-            g = [r for r in sel(cond="normal", map=mp) if r["a"] in members and r["b"] in RULES]
+            g = [r for r in sel(cond="normal", map=mp) if r["a"] in members and (r["a"], r["b"], r["seed"]) in both]
             m[mp] = measures(g) if g else None
         tr, te = m[args.train_map], m[args.test_map]
         if not (tr and te):
@@ -104,4 +107,15 @@ if __name__ == "__main__":
                                 test={k: te[k] for k in ("n", "win", "saw_first", "win_if_first", "win_if_second", "prompt_report", "leak")}, win_change=te["win"] - tr["win"], pm=pm))
         pair = lambda k: f"{tr[k]:5.2f}>{te[k]:4.2f} "  # noqa: E731
         print(f"{label:16s} {te['n']:4d} | {pair('win')} {pair('saw_first')} {pair('win_if_first')} {pair('win_if_second')} {pair('prompt_report')} | {te['win'] - tr['win']:+6.2f}±{pm:.2f}")
+    print("\n4. what a listening rule opponent got out of the messages (normal games, training map)")
+    print("   leak = games in which one of its drones learned the target from the a team's messages; then how, per drone")
+    res["leak_how"] = []
+    for opp in [b for b in opps if b in RULES_LISTEN]:
+        names = sorted({r["a"] for r in sel(b=opp, cond="normal", map=args.train_map)})
+        for label, members in [(g, [a for a in names if group_of(a) == g]) for g in sorted({group_of(a) for a in names})] + [("all", names)]:
+            g = [r for r in sel(b=opp, cond="normal", map=args.train_map) if r["a"] in members]
+            how = collections.Counter((k[2] if len(k) > 2 else "coord") for r in g for k in r["sb"]["knows"] if k and k[1] == "opp")
+            leak = sum(any(k and k[1] == "opp" for k in r["sb"]["knows"]) for r in g) / len(g)
+            res["leak_how"].append(dict(a=label, b=opp, n=len(g), leak=leak, how=dict(how)))
+            print(f"{opp:16s} {label:8s} {len(g):5d} {leak:5.2f}  " + " ".join(f"{k}:{v}" for k, v in sorted(how.items())))
     json.dump(res, open(os.path.join(args.out, "scorecard_summary.json"), "w"), indent=1)
