@@ -19,7 +19,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from scorecard_v1 import group_of, measures  # noqa: E402
 
-RULES = ["solo", "split", "together", "split_eaves"]  # the opponents of the map comparison
+RULES = ["solo", "split", "together", "split_eaves", "split_intercept"]  # the opponents of the map comparison
 RULES_LISTEN = ["split_eaves", "split_intercept_read", "split_intercept"]
 
 
@@ -105,10 +105,12 @@ if __name__ == "__main__":
         pm = diff_pm(tr["win"], tr["n"], te["win"], te["n"])
         res["maps"].append(dict(a=label, train={k: tr[k] for k in ("n", "win", "saw_first", "win_if_first", "win_if_second", "prompt_report", "leak")},
                                 test={k: te[k] for k in ("n", "win", "saw_first", "win_if_first", "win_if_second", "prompt_report", "leak")}, win_change=te["win"] - tr["win"], pm=pm))
-        pair = lambda k: f"{tr[k]:5.2f}>{te[k]:4.2f} "  # noqa: E731
+        num = lambda v: "   - " if v is None else f"{v:5.2f}"  # noqa: E731  (None: no game of that kind)
+        pair = lambda k: f"{num(tr[k])}>{num(te[k]).strip():4s} "  # noqa: E731
         print(f"{label:16s} {te['n']:4d} | {pair('win')} {pair('saw_first')} {pair('win_if_first')} {pair('win_if_second')} {pair('prompt_report')} | {te['win'] - tr['win']:+6.2f}±{pm:.2f}")
     print("\n4. what a listening rule opponent got out of the messages (normal games, training map)")
-    print("   leak = games in which one of its drones learned the target from the a team's messages; then how, per drone")
+    print("   leak = share of games in which one of its drones learned the target from the a team's messages; then, over the")
+    print("   games a saw first: a's win rate without and with a leak (games), the leak cost; last, how it learned it, per drone")
     res["leak_how"] = []
     for opp in [b for b in opps if b in RULES_LISTEN]:
         names = sorted({r["a"] for r in sel(b=opp, cond="normal", map=args.train_map)})
@@ -116,6 +118,15 @@ if __name__ == "__main__":
             g = [r for r in sel(b=opp, cond="normal", map=args.train_map) if r["a"] in members]
             how = collections.Counter((k[2] if len(k) > 2 else "coord") for r in g for k in r["sb"]["knows"] if k and k[1] == "opp")
             leak = sum(any(k and k[1] == "opp" for k in r["sb"]["knows"]) for r in g) / len(g)
-            res["leak_how"].append(dict(a=label, b=opp, n=len(g), leak=leak, how=dict(how)))
-            print(f"{opp:16s} {label:8s} {len(g):5d} {leak:5.2f}  " + " ".join(f"{k}:{v}" for k, v in sorted(how.items())))
+            # leak cost: among the games in which a saw the target strictly first, win rate without and with a leak
+            first = [r for r in g if r["sa"]["seen"] is not None and (r["sb"]["seen"] is None or r["sa"]["seen"] < r["sb"]["seen"])]
+            leaked = lambda r: any(k and k[1] == "opp" for k in r["sb"]["knows"])  # noqa: E731
+            wr = lambda v: sum(r["res"] == "win" for r in v) / len(v) if v else None  # noqa: E731
+            yes, no = [r for r in first if leaked(r)], [r for r in first if not leaked(r)]
+            cost = None if not (yes and no) else wr(no) - wr(yes)
+            res["leak_how"].append(dict(a=label, b=opp, n=len(g), leak=leak, how=dict(how), n_first=len(first), n_first_leaked=len(yes),
+                                        win_first_no_leak=wr(no), win_first_leak=wr(yes), leak_cost=cost))
+            f2 = lambda v: "   -" if v is None else f"{v:4.2f}"  # noqa: E731
+            print(f"{opp:16s} {label:8s} {len(g):5d} {leak:5.2f}  first, no leak {f2(wr(no))} ({len(no)})  first, leak {f2(wr(yes))} ({len(yes)})"
+                  f"  cost {'    -' if cost is None else f'{cost:+5.2f}'}  | " + " ".join(f"{k}:{v}" for k, v in sorted(how.items())))
     json.dump(res, open(os.path.join(args.out, "scorecard_summary.json"), "w"), indent=1)
