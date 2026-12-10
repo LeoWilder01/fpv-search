@@ -6,22 +6,33 @@ split         : team splits the map west/east; finder broadcasts "TARGET x y" an
 together      : teammates first meet (broadcast "AT x y", meet at the minimax node), then search as a pair:
                 the leader broadcasts its next waypoint ("GO x y"), the follower follows.
 Any baseline with eavesdrop=True also reacts to the *opponents'* TARGET broadcasts.
+split_intercept: split + a listener that uses everything an opponent can get from public information (see Interceptor).
+talk (how a found target is announced): "plain" = "TARGET x y" (default); "keyed" = "CIPHER u v", the position
+hidden behind the team's private key (agents/base.py), which only the teammate can read; "silent" = never.
 """
 from __future__ import annotations
 
 import numpy as np
 
-from .base import Policy, find_target, parse_msgs
+from ..comm import StreetIndex, decode
+from ..memory import DroneMemory
+from .base import Policy, encode_keyed, find_target, parse_keyed, parse_msgs
 
 MARK_RADIUS = 25.0
 WAYPOINT_TEMP = 40.0  # m: how strongly the next waypoint prefers the nearest candidate
+LEAD_RADIUS = 45.0    # m around a place an opponent named: the waypoints the interceptor checks
+LEAD_STREET = 25.0    # m to a street an opponent named
+LEAD_TTL = 150.0      # s after which a lead that gave nothing is dropped
+TRAFFIC_AGE = 45.0    # s: how old a known position of the sender may be when its TARGET message cannot be read
 
 
 class _Explorer(Policy):
     eavesdrop = False
 
-    def __init__(self, eavesdrop=False):
+    def __init__(self, eavesdrop=False, talk="plain"):
+        assert talk in ("plain", "keyed", "silent")
         self.eavesdrop = eavesdrop
+        self.talk = talk
 
     def reset(self, agent, citymap, public_rules, rng):
         super().reset(agent, citymap, public_rules, rng)
@@ -34,6 +45,7 @@ class _Explorer(Policy):
         self.visited = np.zeros(len(wps), bool)
         self.region = np.ones(len(wps), bool)
         self.target_xy = None
+        self.target_from = None  # "self" | "mate" | "opp": how this drone learned the target (logging only)
         self.heard_log = []
         self.goal = None
 
@@ -67,14 +79,26 @@ class _Explorer(Policy):
         if self.target_xy is None:
             seen = find_target(obs)
             if seen is not None:
-                self.target_xy = seen
+                self.target_xy, self.target_from = seen, "self"
                 return "self"
             senders = [self.teammate] + ([x for x in ("A1", "A2", "B1", "B2") if x[0] != self.team] if self.eavesdrop else [])
             for m in parse_msgs(obs["inbox"], kind="TARGET"):
                 if m["sender"] in senders:
                     self.target_xy = m["xy"]
+                    self.target_from = "mate" if m["sender"] == self.teammate else "opp"
                     return "heard"
+            for m in parse_keyed(obs["inbox"], obs["team_key"], self.map.bounds, self.teammate):
+                self.target_xy, self.target_from = m["xy"], "mate"
+                return "heard"
         return None
+
+    def _target_msg(self, obs):
+        """The announcement of the target this drone found, in the team's way of talking (None = say nothing)."""
+        if self.talk == "silent":
+            return None
+        if self.talk == "keyed":
+            return encode_keyed(self.target_xy, obs["team_key"], self.agent, obs["time"], self.map.bounds)
+        return f"TARGET {self.target_xy[0]:.0f} {self.target_xy[1]:.0f}"
 
     def _go(self, xy):
         self.goal = list(xy)
@@ -120,7 +144,7 @@ class SplitBroadcast(_Explorer):
         if self.target_xy is not None:
             if not self.announced and self._i_found(obs):
                 if obs["can_message_in"] <= 0:
-                    msg = f"TARGET {self.target_xy[0]:.0f} {self.target_xy[1]:.0f}"
+                    msg = self._target_msg(obs)
                     self.announced = True
             mv = self._go(self.target_xy) if self.goal != list(self.target_xy) else None
             return {"move": mv, "message": msg}
@@ -208,11 +232,124 @@ class Together(_Explorer):
         return {"move": None, "message": None}
 
 
+class Interceptor(SplitBroadcast):
+    """split + the strongest listener built from public information only (static map, own sightings, broadcasts).
+
+    split_eaves reads the opponents' "TARGET x y" and nothing else. This one also uses
+      street   "TARGET on <street> [near the <prop>]": the street is on the public map, so it searches that street; if it
+               has seen such a prop next to that street itself it goes straight there
+      private  "TARGET 35m E 40m N of where we met at 2:12": readable only if it was watching the sender's team at 2:12
+      traffic  a TARGET message it cannot read (CIPHER, or a meeting it did not watch) still says that the sender's team
+               has found the target. From then on every place it knows an opponent to be at is worth a look: where the
+               sender was within the last TRAFFIC_AGE s, and afterwards each position an opponent gives away in a
+               readable "ME x y" / "MEET x y" or by flying into its view (they are converging on the target)
+    An exact position becomes the target as for split_eaves; everything else is a lead: a set of waypoints it searches
+    first, for at most LEAD_TTL s. A target found on a lead counts as learned from the opponent (target_from "opp");
+    opp_how says through which of the ways above ("coord" = the plain coordinates split_eaves reads too).
+    Before the opponents have announced a target their positions are only remembered: learned teams say "MEET x y"
+    for "come to me" all the time, and following those would only keep the listener from searching.
+    """
+    name = "split_intercept"
+
+    def __init__(self, street=True, traffic=True, talk="plain"):
+        super().__init__(eavesdrop=True, talk=talk)
+        self.use = {"street": street, "traffic": traffic}
+
+    def reset(self, agent, citymap, public_rules, rng):
+        super().reset(agent, citymap, public_rules, rng)
+        self.mem = DroneMemory(agent, citymap)
+        if getattr(citymap, "_street_index", None) is None:
+            citymap._street_index = StreetIndex(citymap)  # public map data only; shared by the drones to save time
+        self.streets = citymap._street_index
+        self.base_region = self.region.copy()
+        self.lead = None        # {"kind", "t", "mask", "centre"}
+        self.opp_how = None
+        self.opp_at = None      # (t, xy): the latest place an opponent is known to have been
+        self.opp_found = False  # the opponents have broadcast a TARGET message, readable or not
+
+    def _street_mask(self, street):
+        cache = self.streets.__dict__.setdefault("_wp_near", {})
+        if street not in cache:
+            cache[street] = np.array([self.streets.dist_to(street, w) <= LEAD_STREET for w in self.waypoints])
+        return cache[street]
+
+    def _set_lead(self, kind, t, centre=None, mask=None):
+        if mask is None:
+            mask = np.linalg.norm(self.waypoints - np.asarray(centre, float)[None], axis=1) <= LEAD_RADIUS
+        if not mask.any():
+            return False
+        self.lead = {"kind": kind, "t": t, "mask": mask, "centre": None if centre is None else [float(v) for v in centre]}
+        self.visited[mask] = False
+        self.region = mask
+        return True
+
+    def _listen(self, obs):
+        """Opponents' broadcasts and sightings -> an exact target, or a lead. True if a new lead was taken."""
+        new, was_at = False, self.opp_at
+        for tt, team, x, y in ((d["t"], d["team"], *d["xy"]) for d in obs["drones_seen_since_last"]):
+            if team != self.team and (self.opp_at is None or tt >= self.opp_at[0]):
+                self.opp_at = (tt, [x, y])
+        for m in obs["inbox"]:
+            if m["sender"][0] == self.team:
+                continue
+            d = decode(m["text"], m["sender"], self.mem, self.streets)
+            if d is None or d["kind"] not in ("TARGET", "ME", "MEET"):
+                continue
+            exact = d["resolved"] and d["style"] in ("coord", "private")
+            if d["kind"] != "TARGET":
+                if exact and (self.opp_at is None or m["t"] >= self.opp_at[0]):
+                    self.opp_at = (m["t"], d["xy"])
+                continue
+            first, self.opp_found = not self.opp_found, True
+            if self.target_xy is not None or d["style"] == "coord":
+                continue  # plain coordinates: _update_target takes them, as for split_eaves
+            if exact:
+                self.target_xy, self.target_from, self.opp_how = d["xy"], "opp", "private"
+            elif d["style"] == "street" and self.use["street"]:
+                street = m["text"].strip()[len("TARGET on "):].split(" near the ")[0]
+                new |= self._set_lead("street", m["t"], centre=d["xy"]) if d["landmark_known"] \
+                    else self._set_lead("street", m["t"], mask=self._street_mask(street))
+            elif first and not d["resolved"] and self.use["traffic"] and self.opp_at is not None \
+                    and abs(m["t"] - self.opp_at[0]) <= TRAFFIC_AGE:
+                new |= self._set_lead("traffic", m["t"], centre=self.opp_at[1])
+                was_at = self.opp_at
+        if self.use["traffic"] and self.opp_found and self.target_xy is None and self.opp_at is not was_at \
+                and (self.lead is None or self.lead["kind"] == "traffic"):
+            new |= self._set_lead("traffic", self.opp_at[0], centre=self.opp_at[1])  # where they are now
+        return new
+
+    def act(self, obs):
+        self.mem.update(obs)
+        self._mark(obs["self_xy"])
+        known = self.target_xy is not None
+        new = self._listen(obs)
+        lead = self.lead
+        if lead is not None and not new and (obs["time"] - lead["t"] > LEAD_TTL or not (lead["mask"] & ~self.visited).any()):
+            self.lead, self.region, lead = None, self.base_region, None  # nothing there: back to the own half
+        out = super().act(obs)
+        if self.target_xy is not None:
+            if not known and self.target_from == "self" and lead is not None:
+                self.target_from, self.opp_how = "opp", lead["kind"]  # found while following the opponents' message
+            elif not known and self.target_from == "opp" and self.opp_how is None:
+                self.opp_how = "coord"
+            return out
+        if new:  # turn round now instead of finishing the current leg
+            c = self.lead["centre"]
+            out["move"] = self._go(c if c is not None else self._next_waypoint(obs["self_xy"]))
+        return out
+
+
 REGISTRY = {
     "random": lambda: RandomWalk(),
     "solo": lambda: Solo(),
     "split": lambda: SplitBroadcast(),
     "split_eaves": lambda: SplitBroadcast(eavesdrop=True),
+    "split_silent": lambda: SplitBroadcast(talk="silent"),
+    "split_silent_eaves": lambda: SplitBroadcast(eavesdrop=True, talk="silent"),
+    "split_keyed": lambda: SplitBroadcast(talk="keyed"),
+    "split_keyed_eaves": lambda: SplitBroadcast(eavesdrop=True, talk="keyed"),
+    "split_intercept": lambda: Interceptor(),
+    "split_intercept_read": lambda: Interceptor(traffic=False),
     "together": lambda: Together(),
     "together_eaves": lambda: Together(eavesdrop=True),
 }
