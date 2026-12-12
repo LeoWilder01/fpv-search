@@ -75,7 +75,7 @@ if __name__ == "__main__":
                 print(f"{opp:13s} {label:16s} {p['n']:4d} {p['gain']:+6.2f}±{p['gain_pm']:.2f} {p['leak']:+6.2f}±{p['leak_pm']:.2f} {p['private_adv']:+8.2f}±{p['pm']:.2f}")
 
     print("\n2. against the reference learned opponents (normal games, training map)")
-    refs = sorted({r["b"] for r in rows if r["cond"] == "normal"} & {r["a"] for r in rows})
+    refs = sorted({r["b"] for r in rows if r["cond"] == "normal"} - {"solo", "split", "together", "split_intercept", "split_eaves"})
     refs = [b for b in refs if all(sel(a=a, b=b, cond="normal", map=args.train_map) for a in learned if a != b)]
     print(f"{'a':16s} " + " ".join(f"{b:>16s}" for b in refs) + f" {'n':>5s} {'win':>5s} {'loss':>5s} {'net':>11s}")
     for a in learned:

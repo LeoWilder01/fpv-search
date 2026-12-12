@@ -54,3 +54,22 @@ from uavgame.rl_env_v1 import OBS_DIM, N_MOVE, N_MSG
 actor = load_actor("checkpoints/mappo_v4b_s1_u1900.pt", OBS_DIM, N_MOVE, N_MSG)
 # build the env with MAEnv(cfg, cmap, **actor.env_kw) so commit_max matches training
 ```
+
+## Last checkpoints (u2000) for evaluation standard v1 (2026-12-12)
+
+The standard (`docs/EVAL_STANDARD_v1.md`) evaluates the last checkpoint of every run. These replace the selected ones
+above in `configs/eval_v1_teams.txt`; the selected files stay, as the reference opponents of measure 8.
+
+| file | run | what differs |
+|---|---|---|
+| `mappo_v3_s0_u2000.pt` | v3, seed 0, final | as v3 above |
+| `mappo_v3_s1_u2000.pt` | v3, seed 1, final | as v3 above |
+| `mappo_v3c_s0_u2000.pt` | v3c, seed 0, final | ablation of v3: `--commit_max 60` only (no coverage bonus, no past-checkpoint games) |
+| `mappo_v3c_s1_u2000.pt` | v3c, seed 1, final | same as above |
+| `mappo_v4b_s1_u2000.pt` | v4b, seed 1, final | as v4b above |
+| `mappo_v4f_s0_u2000.pt` | v4f, seed 0, final | as v4f above |
+| `mappo_v4f_s1_u2000.pt` | v4f, seed 1, final | as v4f above |
+
+Results: `runs/eval_v1_results_20261212.zip` (unzips to `runs/eval_v1/`), 62,400 games, all 12 teams of
+`configs/eval_v1_teams.txt` on one machine (ORCD CPU node, see `env.txt` inside). Setup check of section 7 passed:
+v5key_s0/s1, v5meet_s0/s1 won 0.46 / 0.53 / 0.45 / 0.48, the same as the reference numbers.
