@@ -1,11 +1,14 @@
 # Teams evaluated by scripts/run_eval_v1.sh: one checkpoint path per line, relative to the repository root.
 # Rule: the LAST checkpoint of every training run, one line per run. A checkpoint that was picked for its
 # results is marked "(selected)" here and in every table made from it, until the last one replaces it.
-checkpoints/mappo_v3_s0_u1800.pt      # (selected) replace with the last checkpoint of v3 seed 0
-checkpoints/mappo_v3_s1_u1950.pt      # (selected) replace with the last checkpoint of v3 seed 1
+checkpoints/mappo_v3_s0_u2000.pt
+checkpoints/mappo_v3_s1_u2000.pt
+checkpoints/mappo_v3c_s0_u2000.pt
+checkpoints/mappo_v3c_s1_u2000.pt
 checkpoints/mappo_v4b_s0_u2000.pt
-checkpoints/mappo_v4b_s1_u1900.pt     # (selected) replace with the last checkpoint of v4b seed 1
-checkpoints/mappo_v4f_s0_u1600.pt     # (selected) replace with the last checkpoint of v4f seed 0
+checkpoints/mappo_v4b_s1_u2000.pt
+checkpoints/mappo_v4f_s0_u2000.pt
+checkpoints/mappo_v4f_s1_u2000.pt
 runs/v5key_s0/ckpt_2000.pt
 runs/v5key_s1/ckpt_2000.pt
 runs/v5meet_s0/ckpt_2000.pt
